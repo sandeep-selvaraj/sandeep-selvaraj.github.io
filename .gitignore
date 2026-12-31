@@ -24,3 +24,6 @@ scripts/job-tracker-server.js
 .impeccable/critique/*
 !.impeccable/critique/ignore.md
 .impeccable/config.local.json
+
+# Holds the trip room id (from scripts/trip-setup.mjs)
+trip-setup.local.sql
