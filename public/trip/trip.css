@@ -73,7 +73,8 @@ input:not([type=checkbox], [type=radio]), textarea {
 /* Password */
 .gate { min-height: 100dvh; display: grid; place-items: center; padding: 1.5rem; background: var(--side); }
 .gate form { display: grid; gap: .6rem; width: min(20rem, 100%); }
-.gate h1 { font-size: 1.75rem; margin-bottom: 1rem; }
+.gate h1 { font-size: 1.9rem; line-height: 1.15; text-wrap: balance; }
+.gate p:not(.error) { color: var(--soft); margin-bottom: 1.2rem; }
 .gate input { margin: 0 !important; }
 .gate .error { min-height: 2.8em; }
 

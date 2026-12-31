@@ -421,7 +421,16 @@ function openTrip(saved) {
   setInterval(() => draw(), 15000);
 }
 
+// One per wrong password. The last one stays, and says what to actually do.
+const WRONG = [
+  'Wrong password. The alarm just went off. Act natural.',
+  'Wrong again. The guard has put down their sandwich.',
+  'Still wrong. The getaway driver is pretending not to know you.',
+  'Wrong. The heist is now a group project. Ask your partner in crime for the password.',
+];
+
 function showGate() {
+  let misses = 0;
   $('gate').hidden = false;
   const error = $('gate-error');
   const button = $('unlock').querySelector('button');
@@ -434,7 +443,7 @@ function showGate() {
   $('unlock').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     button.disabled = true;
-    button.textContent = 'Opening';
+    button.textContent = 'Cracking the safe';
     error.textContent = '';
     try {
       const derived = await deriveTrip($('password').value);
@@ -443,14 +452,15 @@ function showGate() {
         openTrip(derived);
         return;
       }
-      error.textContent = 'No plan opens with that password. Check it and try again.';
+      error.textContent = WRONG[Math.min(misses++, WRONG.length - 1)];
+      $('password').select();
     } catch (err) {
       error.textContent = err.status
         ? 'The shared storage returned an error. Try again in a minute.'
         : "Can't reach the plan. Check your connection and try again.";
     }
     button.disabled = false;
-    button.textContent = 'Open';
+    button.textContent = "I'm in";
   });
 }
 
