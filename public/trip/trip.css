@@ -207,6 +207,7 @@ input.headline:focus { outline: none; border-color: var(--berry); }
 .segments input:checked + span { background: var(--berry); color: var(--on-berry); }
 :is(.chips, .segments) input:focus-visible + span { outline: 2px solid var(--berry); outline-offset: 2px; }
 .pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 .8rem; }
+.pair .hint { grid-column: 1 / -1; margin-top: .4rem; }
 .pair .error { grid-column: 1 / -1; }
 .pair .error:not(:empty) { margin-top: .4rem; }
 .check { display: flex; align-items: center; gap: .6rem; min-height: 32px; color: var(--ink); }

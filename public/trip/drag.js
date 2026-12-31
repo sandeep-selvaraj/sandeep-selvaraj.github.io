@@ -56,9 +56,11 @@ export function setUpDragging({ root, cols, scroller, eventBox, itemById, toast,
       const start = toMin(item.start);
       slot = { day: item.day, start, mins: clamp(snap(at) - start, SNAP, DAY_END - start) };
     } else {
+      const overnight = item.start && toMin(item.start) + item.mins > DAY_END;
+      const latest = DAY_END - (overnight ? SNAP : item.mins);
       const over = scroller.getBoundingClientRect();
       if (mode === 'idea' && (x > over.right || x < over.left || y < over.top)) slot = null;
-      else slot = { day: columnAt(x)?.dataset.day, start: clamp(snap(at - drag.grab), DAY_START, DAY_END - item.mins), mins: item.mins };
+      else slot = { day: columnAt(x)?.dataset.day, start: clamp(snap(at - drag.grab), DAY_START, latest), mins: item.mins };
     }
     const key = JSON.stringify(slot);
     if (key === drag.key) return;
@@ -106,6 +108,7 @@ export function setUpDragging({ root, cols, scroller, eventBox, itemById, toast,
     const idea = ev.target.closest('.idea');
     const col = ev.target.closest('.col');
     if (!event && !col && !(idea && !touch)) return;
+    if (event?.dataset.tail) return; // moved from the evening it starts on
     const el = event || idea;
     const mode = !el ? 'create' : idea ? 'idea' : ev.target.closest('.grip') ? 'resize' : 'move';
     press = { mode, item: el && itemById(el.dataset.id), x: ev.clientX, y: ev.clientY, touch, time: performance.now() };

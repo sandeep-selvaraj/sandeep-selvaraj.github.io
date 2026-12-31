@@ -2,7 +2,7 @@ import { deriveTrip } from './crypto.js';
 import { Trip, configured, roomExists, loadLocal } from './sync.js';
 import { setUpDragging } from './drag.js';
 import {
-  DAYS, DAY_START, DAY_LENGTH, DAY_END, toMin, toTime, span, iso, addDays, fmt, dayOf, lanes, guessStart,
+  DAYS, DAY_START, DAY_LENGTH, DAY_END, toMin, toTime, span, iso, addDays, fmt, dayOf, onDay, lanes, guessStart,
 } from './time.js';
 
 const $ = (id) => document.getElementById(id);
@@ -48,6 +48,7 @@ const kindIcon = (it) => icon(it.status === 'done' ? CHECK : KINDS[it.kind][1]);
 let trip;
 let view = sessionStorage.getItem('trip-view') || '';
 let drawn = '';
+let opened = false;
 let seenDates = false;
 let toastTimer;
 let dragging;
@@ -66,7 +67,6 @@ const itemById = (id) => read().items.find((it) => it.id === id);
 function clock(meta) {
   const now = new Date();
   const min = toMin(`${now.getHours()}:${now.getMinutes()}`);
-  if (min >= 1440) now.setDate(now.getDate() - 1); // before 05:00 it's still last night
   return { min, day: dayOf(meta.d1, iso(now)) };
 }
 const dayLabel = (meta, day) => fmt(addDays(meta.d1, day - 1), { weekday: 'short', day: 'numeric' });
@@ -96,20 +96,21 @@ function toast(message, undo) {
 function eventBox(it, { lane = 0, of = 1, ghost = false, fresh = false } = {}) {
   const from = toMin(it.start);
   const mins = Math.min(it.mins, DAY_END - from);
-  const times = `${it.start} to ${toTime(from + mins)}`;
+  const { start, mins: total } = it.whole || it;
+  const times = `${start} to ${toTime(toMin(start) + total)}`;
   const short = mins < 50;
   const roomy = mins >= 75;
   return h(ghost ? 'div' : 'button', {
     type: ghost ? null : 'button',
     class: `event${short ? ' short' : ''}${it.status !== 'planned' ? ' over' : ''}${ghost ? ' ghost' : ''}${fresh ? ' fresh' : ''}`,
-    'data-kind': it.kind, 'data-id': it.id, 'data-key': it.id,
+    'data-kind': it.kind, 'data-id': it.id, 'data-key': it.tail ? `${it.id}-tail` : it.id, 'data-tail': it.tail,
     'aria-label': [it.title, KINDS[it.kind][0], times, it.place, it.fixed && 'booked', it.status !== 'planned' && it.status].filter(Boolean).join(', '),
     '--at': (from - DAY_START) / DAY_LENGTH, '--for': mins / DAY_LENGTH, '--lane': lane / of, '--share': 1 / of,
   },
-  h('span', { class: 'name' }, !short && kindIcon(it), short ? `${it.title}, ${it.start}` : it.title),
+  h('span', { class: 'name' }, !short && kindIcon(it), short ? `${it.title}, ${it.tail ? `until ${toTime(it.mins)}` : it.start}` : it.title),
   !short && h('span', { class: roomy ? null : 'line' }, [times, it.fixed && 'booked', !roomy && it.place].filter(Boolean).join(', ')),
   roomy && it.place && h('span', {}, it.place),
-  !ghost && !it.fixed && h('i', { class: 'grip' }));
+  !ghost && !it.fixed && !it.tail && h('i', { class: 'grip' }));
 }
 
 function draw(fresh = new Set()) {
@@ -126,7 +127,6 @@ function draw(fresh = new Set()) {
   if (![...DAYS, 'all', 'ideas'].includes(view)) view = today.day || '1';
   const signature = JSON.stringify([meta, items, view, today]);
   if (signature === drawn) return;
-  const first = !drawn;
   drawn = signature;
   const focused = document.activeElement?.dataset?.key;
 
@@ -154,7 +154,7 @@ function draw(fresh = new Set()) {
   $('anytime').replaceChildren(...DAYS.map((d) => h('div', { class: 'loose', 'data-day': d }, loose.filter((it) => it.day === d).map(pill))));
 
   $('cols').replaceChildren(...DAYS.map((d) => {
-    const mine = items.filter((it) => it.day === d && it.start);
+    const mine = onDay(items, d);
     return h('div', { class: 'col', 'data-day': d },
       lanes(mine).map(({ item, lane, of }) => eventBox(item, { lane, of, fresh: fresh.has(item.id) })),
       today.day === d && h('div', { class: 'nowline', '--at': (today.min - DAY_START) / DAY_LENGTH }));
@@ -167,7 +167,7 @@ function draw(fresh = new Set()) {
 
   drawNow(items, today);
   if (focused) document.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
-  if (first) scrollToStart(today);
+  if (!opened) { opened = true; scrollToStart(today); }
 }
 
 function scrollToStart({ day, min }) {
@@ -199,15 +199,19 @@ function drawSync() {
 function todaysPlan(items, { min, day }) {
   const plan = items.filter((it) => day && it.day === day && it.start && it.status === 'planned');
   const later = plan.filter((it) => toMin(it.start) > min);
-  return { current: plan.filter((it) => toMin(it.start) <= min).pop(), later, next: later[0] };
+  // Before anything has started today, last night may still be going.
+  const tail = day && onDay(items, day).filter((it) => it.tail && it.status === 'planned' && it.mins > min).pop();
+  const started = plan.filter((it) => toMin(it.start) <= min).pop();
+  const current = started || tail?.whole;
+  const end = started ? toMin(started.start) + started.mins : tail?.mins;
+  return { current, end, later, next: later[0] };
 }
 
 function drawNow(items, today) {
-  const { current, next } = todaysPlan(items, today);
+  const { current, end, next } = todaysPlan(items, today);
   const box = $('now');
   box.hidden = !current && !next;
   if (box.hidden) return;
-  const end = current && toMin(current.start) + current.mins;
   // Times come first so a long name can't push them out of view.
   const upcoming = next && `Next ${next.start}: ${next.title}, in ${span(toMin(next.start) - today.min)}`;
   box.replaceChildren(
@@ -269,8 +273,10 @@ function safeLink(s) {
 function refreshForm(ev) {
   const f = $('item-form').elements;
   if (ev?.target === f.start && f.start.value) f.end.value = toTime(toMin(f.start.value) + length); // keep the length
-  if (ev?.target === f.end && f.start.value && f.end.value) length = Math.max(15, toMin(f.end.value) - toMin(f.start.value));
-  if (ev) $('time-error').textContent = '';
+  if (ev?.target === f.end && f.start.value && f.end.value) length = lengthBetween(f.start.value, f.end.value);
+  const overnight = f.start.value && f.end.value && toMin(f.end.value) < toMin(f.start.value) && toMin(f.end.value) > 0;
+  $('time-error').textContent = '';
+  $('overnight').hidden = !overnight;
   $('times').hidden = !f.day.value;
   f.fixed.closest('label').hidden = !f.day.value || !f.start.value;
   const place = f.place.value.trim();
@@ -281,17 +287,18 @@ function refreshForm(ev) {
   $('open-link').href = link;
 }
 
+// An end earlier than the start means the next day.
+const lengthBetween = (start, end) => (toMin(end) - toMin(start) + DAY_LENGTH) % DAY_LENGTH;
+
 function saveItem(ev) {
   const f = ev.target.elements;
   const start = f.day.value ? f.start.value : '';
   let mins = editing.mins;
   if (start && f.end.value) {
-    // An end of 05:00 is the very end of the day, not its start.
-    const end = f.end.value === toTime(DAY_START) ? DAY_END : toMin(f.end.value);
-    mins = end - toMin(start);
-    if (mins < 5) {
+    mins = lengthBetween(start, f.end.value);
+    if (!mins) {
       ev.preventDefault();
-      $('time-error').textContent = 'The end has to be after the start.';
+      $('time-error').textContent = 'Start and end are the same. Choose a later end.';
       f.end.focus();
       return;
     }
@@ -319,8 +326,8 @@ function place(id, { day, start, mins }) {
 }
 
 function setUp() {
-  $('hours').replaceChildren(...Array.from({ length: 23 }, (_, i) =>
-    h('span', { '--at': 0, 'data-hour': i + 1 }, toTime(DAY_START + (i + 1) * 60))));
+  $('hours').replaceChildren(...Array.from({ length: 24 }, (_, i) =>
+    h('span', { 'data-hour': i }, toTime(i * 60))));
   for (const s of $('hours').children) s.style.top = `${(s.dataset.hour / 24) * 100}%`;
 
   dragging = setUpDragging({
@@ -350,7 +357,7 @@ function setUp() {
     const start = toMin(it.start) + (ev.shiftKey ? 0 : step[1]);
     const mins = it.mins + (ev.shiftKey ? step[1] : 0);
     const day = String(Number(it.day) + (ev.shiftKey ? 0 : step[0]));
-    if (DAYS.includes(day) && start >= DAY_START && mins >= 15 && start + mins <= DAY_END) place(it.id, { day, start, mins });
+    if (DAYS.includes(day) && start >= DAY_START && start < DAY_END && mins >= 15 && (start + mins <= DAY_END || start <= toMin(it.start))) place(it.id, { day, start, mins });
   });
 
   $('add').onclick = () => {
@@ -447,6 +454,7 @@ function showGate() {
   });
 }
 
+history.scrollRestoration = 'manual'; // open at a useful hour, not wherever it was
 const saved = await loadLocal();
 if (saved && configured) openTrip(saved);
 else showGate();

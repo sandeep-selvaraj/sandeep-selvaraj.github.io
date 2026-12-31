@@ -1,14 +1,14 @@
-// A day runs 05:00 to 05:00, so a drink at 01:00 belongs to the evening before.
+// Days run midnight to midnight. A plan that ends after midnight carries over
+// into the next day's column.
 export const DAYS = ['1', '2', '3'];
-export const DAY_START = 300;
+export const DAY_START = 0;
 export const DAY_LENGTH = 1440;
 export const DAY_END = DAY_START + DAY_LENGTH;
 
 const pad = (n) => String(n).padStart(2, '0');
 export const toMin = (t) => {
   const [a, b] = t.split(':').map(Number);
-  const m = a * 60 + b;
-  return m < DAY_START ? m + 1440 : m;
+  return a * 60 + b;
 };
 export const toTime = (m) => `${pad(Math.floor(m / 60) % 24)}:${pad(m % 60)}`;
 export const span = (m) => (m < 60 ? `${m}\u00a0min` : `${Math.floor(m / 60)}\u00a0h${m % 60 ? `\u00a0${m % 60}` : ''}`);
@@ -23,6 +23,14 @@ export const dayOf = (d1, date) => DAYS.find((d) => addDays(d1, d - 1) === date)
 export function guessStart(now) {
   const late = now.getDate() > DAYS.length;
   return iso(new Date(now.getFullYear(), now.getMonth() + (late ? 1 : 0), 1));
+}
+
+// What one day's column shows: its own plans, plus the tail of last night's.
+export function onDay(items, day) {
+  const tails = items
+    .filter((it) => it.start && Number(it.day) === day - 1 && toMin(it.start) + it.mins > DAY_END)
+    .map((it) => ({ ...it, tail: true, whole: it, start: toTime(DAY_START), mins: toMin(it.start) + it.mins - DAY_END }));
+  return [...tails, ...items.filter((it) => it.start && it.day === day)];
 }
 
 // Side-by-side lanes for plans that overlap. Expects items sorted by start.
