@@ -6,8 +6,10 @@
 <meta name="robots" content="noindex,nofollow">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src https://*.supabase.co http://localhost:*; base-uri 'none'; form-action 'none'">
-<title>Two days</title>
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#19151c" media="(prefers-color-scheme: dark)">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://*.supabase.co http://localhost:*; base-uri 'none'; form-action 'none'">
+<title>Trip</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="trip.css">
 <script type="module" src="app.js"></script>
@@ -16,60 +18,69 @@
 
 <main id="gate" class="gate" hidden>
   <form id="unlock">
-    <h1>Two days</h1>
+    <h1>Open the trip</h1>
     <label for="password">Password</label>
     <input id="password" type="password" autocomplete="current-password" autocapitalize="none" required>
-    <button class="primary" type="submit">Open the plan</button>
+    <button class="primary" type="submit">Open</button>
     <p id="gate-error" class="error" role="alert"></p>
   </form>
 </main>
 
 <div id="app" hidden>
   <header class="top">
-    <button id="edit-trip" class="title" type="button"><h1 id="title">Two days</h1><span id="dates"></span></button>
+    <button id="edit-trip" class="title" type="button" title="Change name and dates"><h1 id="title"></h1><span id="dates"></span></button>
     <p id="sync" role="status"></p>
     <button id="lock" class="quiet" type="button">Lock</button>
+    <button id="add" class="primary" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Add plan</span></button>
   </header>
-  <section id="now" class="now" aria-label="Right now" hidden></section>
+
   <nav id="tabs" class="tabs" aria-label="Show"></nav>
-  <main id="board" class="board"></main>
-  <button id="add" class="primary add" type="button">Add a plan</button>
+  <section id="now" class="now" aria-label="Right now" hidden></section>
+
+  <main id="board" class="board" aria-label="Calendar">
+    <div id="scroller" class="scroller">
+      <div class="sticky">
+        <div id="heads" class="heads"></div>
+        <div id="anytime" class="anytime" hidden></div>
+      </div>
+      <div id="grid" class="grid">
+        <div id="hours" class="hours" aria-hidden="true"></div>
+        <div id="cols" class="cols"></div>
+      </div>
+    </div>
+  </main>
+
+  <aside id="ideas" class="ideas" aria-labelledby="ideas-heading">
+    <h2 id="ideas-heading">Ideas</h2>
+    <form id="idea-form">
+      <input name="title" aria-label="New idea" placeholder="Add a place or idea" maxlength="120" autocomplete="off" enterkeyhint="done">
+      <button type="submit" class="quiet">Add</button>
+    </form>
+    <div id="idea-list"></div>
+  </aside>
 </div>
 
-<dialog id="item-dialog" aria-labelledby="item-heading">
-  <form id="item-form" method="dialog">
-    <h2 id="item-heading">Add a plan</h2>
-    <label>What
-      <input name="title" required maxlength="120" autocomplete="off">
-    </label>
-    <fieldset><legend>Kind</legend><div id="kinds" class="chips"></div></fieldset>
-    <fieldset><legend>When</legend><div id="days" class="chips"></div></fieldset>
-    <div class="pair" id="times">
-      <label>Starts <input name="start" type="time"></label>
-      <label>Takes
-        <select name="mins">
-          <option value="15">15 min</option><option value="30">30 min</option><option value="45">45 min</option>
-          <option value="60">1 h</option><option value="90">1 h 30</option><option value="120">2 h</option>
-          <option value="150">2 h 30</option><option value="180">3 h</option><option value="240">4 h</option>
-          <option value="300">5 h</option><option value="360">6 h</option>
-        </select>
-      </label>
+<dialog id="item-dialog" aria-label="Plan">
+  <form id="item-form" method="dialog" novalidate>
+    <input class="headline" name="title" aria-label="Title" placeholder="Add a title" maxlength="120" autocomplete="off" enterkeyhint="done">
+    <fieldset><legend class="sr">Kind</legend><div id="kinds" class="chips"></div></fieldset>
+    <fieldset><legend>Day</legend><div id="days" class="segments"></div></fieldset>
+    <div id="times" class="pair">
+      <label>Starts <input name="start" type="time" step="300"></label>
+      <label>Ends <input name="end" type="time" step="300"></label>
+      <p id="time-error" class="error" role="alert"></p>
     </div>
-    <label class="check"><input name="fixed" type="checkbox"> Booked for this time, so don't move it</label>
-    <label>Place or address
-      <input name="place" maxlength="200" autocomplete="off">
-    </label>
-    <label>Link
-      <input name="link" type="url" maxlength="500" placeholder="https://" autocomplete="off">
-    </label>
-    <label>Notes
-      <textarea name="note" rows="3" maxlength="1500"></textarea>
-    </label>
-    <label id="status-field">Status
-      <select name="status">
-        <option value="planned">Planned</option><option value="done">Done</option><option value="skipped">Skipped</option>
-      </select>
-    </label>
+    <label class="check"><input name="fixed" type="checkbox"> <span>Booked, keep this time</span></label>
+    <div>
+      <label>Place <input name="place" maxlength="200" autocomplete="off" placeholder="Name or address"></label>
+      <a id="open-map" target="_blank" rel="noopener noreferrer">Open in Maps</a>
+    </div>
+    <div>
+      <label>Link <input name="link" type="url" inputmode="url" maxlength="500" placeholder="https://" autocomplete="off" autocapitalize="none"></label>
+      <a id="open-link" target="_blank" rel="noopener noreferrer">Open link</a>
+    </div>
+    <label>Notes <textarea name="note" rows="2" maxlength="1500"></textarea></label>
+    <fieldset id="status-field"><legend>Status</legend><div id="statuses" class="segments"></div></fieldset>
     <div class="actions">
       <button id="delete" class="danger" type="button">Delete</button>
       <button class="quiet" type="button" data-close>Cancel</button>
@@ -82,10 +93,7 @@
   <form id="trip-form" method="dialog">
     <h2 id="trip-heading">Name and dates</h2>
     <label>Name <input name="title" required maxlength="60" autocomplete="off"></label>
-    <div class="pair">
-      <label>First day <input name="d1" type="date" required></label>
-      <label>Second day <input name="d2" type="date" required></label>
-    </div>
+    <label>First of three days <input name="d1" type="date" required></label>
     <div class="actions">
       <button class="quiet" type="button" data-close>Cancel</button>
       <button class="primary" type="submit">Save</button>

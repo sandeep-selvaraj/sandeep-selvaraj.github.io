@@ -1,5 +1,9 @@
 import { deriveTrip } from './crypto.js';
 import { Trip, configured, roomExists, loadLocal } from './sync.js';
+import { setUpDragging } from './drag.js';
+import {
+  DAYS, DAY_START, DAY_LENGTH, DAY_END, toMin, toTime, span, iso, addDays, fmt, dayOf, lanes, guessStart,
+} from './time.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -15,19 +19,17 @@ function h(tag, props = {}, ...kids) {
   return el;
 }
 
-/* ---- Vocabulary ---- */
-
 const KINDS = {
   food: ['Food', 'M7 3v7a2 2 0 0 0 4 0V3M9 12v9M17 21V3c-2 1-3 4-3 7s1 4 3 4'],
   drinks: ['Drinks', 'M5 8h11v6a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5zM16 10h1a2.5 2.5 0 0 1 0 5h-1M8 3v2M12 3v2'],
   museum: ['Museum', 'M3 9l9-5 9 5zM5 20h14M6 12v5M10 12v5M14 12v5M18 12v5'],
-  activity: ['Activity', 'M12 3l2.6 5.6 6.1.7-4.5 4.2 1.2 6L12 16.500l-5.400 3 1.200-6L3.300 9.300l6.100-.7z'],
-  sight: ['Sight', 'M12 21s-6-5.500-6-11a6 6 0 0 1 12 0c0 5.500-6 11-6 11zM12 8v4M10 10h4'],
-  travel: ['Getting there', 'M6 4h12v12H6zM6 11h12M9 16l-2 4M15 16l2 4M9 13.500h.01M15 13.500h.01'],
-  other: ['Something else', 'M5 12h.01M12 12h.01M19 12h.01'],
+  activity: ['Activity', 'M12 3l2.7 5.700 6.300.8-4.600 4.300 1.200 6.200L12 17l-5.600 3 1.200-6.200L3 9.500l6.300-.8z'],
+  sight: ['Sight', 'M12 21s-6-5.500-6-11a6 6 0 0 1 12 0c0 5.500-6 11-6 11zM12 10h.01'],
+  travel: ['Travel', 'M6 4h12v12H6zM6 11h12M9 16l-2 4M15 16l2 4'],
+  other: ['Other', 'M6 12h.01M12 12h.01M18 12h.01'],
 };
 const CHECK = 'M4 12.500l5 5L20 6.500';
-const FIELDS = { title: '', kind: 'food', day: '', start: '', mins: 60, fixed: false, place: '', link: '', note: '', status: 'planned' };
+const FIELDS = { title: '', kind: 'activity', day: '', start: '', mins: 60, fixed: false, place: '', link: '', note: '', status: 'planned' };
 
 function icon(path) {
   const ns = 'http://www.w3.org/2000/svg';
@@ -39,67 +41,35 @@ function icon(path) {
   svg.append(p);
   return svg;
 }
-
-/* ---- Time. A day runs 05:00 to 05:00, so a 01:00 drink belongs to the evening before ---- */
-
-const DAY_START = 300;
-const DAY_END = DAY_START + 1440;
-const toMin = (t) => {
-  const [a, b] = t.split(':').map(Number);
-  const m = a * 60 + b;
-  return m < DAY_START ? m + 1440 : m;
-};
-const pad = (n) => String(n).padStart(2, '0');
-const toTime = (m) => `${pad(Math.floor(m / 60) % 24)}:${pad(m % 60)}`;
-const span = (m) => (m < 60 ? `${m}\u00a0min` : `${Math.floor(m / 60)}\u00a0h${m % 60 ? `\u00a0${m % 60}` : ''}`);
-const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const asDate = (s) => new Date(`${s}T12:00`);
-const dayAfter = (s) => { const d = asDate(s); d.setDate(d.getDate() + 1); return iso(d); };
-const fmt = (s, opts) => asDate(s).toLocaleDateString('en-GB', opts);
-
-const SKY = [
-  [300, [243, 166, 131]], [480, [249, 210, 122]], [720, [128, 196, 242]], [960, [106, 166, 236]],
-  [1080, [238, 142, 155]], [1200, [107, 79, 179]], [1380, [40, 52, 115]], [1740, [27, 36, 82]],
-];
-function skyAt(m) {
-  const i = Math.max(1, SKY.findIndex(([t]) => t >= m));
-  const [t0, a] = SKY[m > 1740 ? SKY.length - 2 : i - 1];
-  const [t1, b] = SKY[m > 1740 ? SKY.length - 1 : i];
-  const f = Math.min(1, Math.max(0, (m - t0) / (t1 - t0)));
-  return `rgb(${a.map((v, k) => Math.round(v + (b[k] - v) * f)).join(' ')})`;
-}
-const markAt = (m) => (m >= 1150 ? '#ffffff' : '#17264a');
+const kindIcon = (it) => icon(it.status === 'done' ? CHECK : KINDS[it.kind][1]);
 
 /* ---- State ---- */
 
 let trip;
-let view = sessionStorage.getItem('view') || '';
+let view = sessionStorage.getItem('trip-view') || '';
 let drawn = '';
+let seenDates = false;
 let toastTimer;
+let dragging;
 
 function read() {
   const all = trip.items();
-  const meta = { title: 'Two days', d1: '', d2: '', ...all.get('trip') };
+  const saved = all.get('trip');
+  const meta = { title: saved?.title || 'Our trip', d1: saved?.d1 || guessStart(new Date()) };
   const items = [...all].filter(([id, it]) => id !== 'trip' && !it.deleted)
-    .map(([id, it]) => ({ ...FIELDS, ...it, id }));
-  items.sort((a, b) =>
-    (a.start ? toMin(a.start) : 9999) - (b.start ? toMin(b.start) : 9999) || (a.created || 0) - (b.created || 0));
+    .map(([id, it]) => ({ ...FIELDS, ...it, kind: KINDS[it.kind] ? it.kind : 'other', id }))
+    .sort((a, b) => (a.start ? toMin(a.start) : 0) - (b.start ? toMin(b.start) : 0) || (a.created || 0) - (b.created || 0));
   return { meta, items };
 }
+const itemById = (id) => read().items.find((it) => it.id === id);
 
 function clock(meta) {
   const now = new Date();
   const min = toMin(`${now.getHours()}:${now.getMinutes()}`);
-  if (min >= 1440) now.setDate(now.getDate() - 1);
-  const today = iso(now);
-  return { min, day: today === meta.d1 ? '1' : today === meta.d2 ? '2' : '' };
+  if (min >= 1440) now.setDate(now.getDate() - 1); // before 05:00 it's still last night
+  return { min, day: dayOf(meta.d1, iso(now)) };
 }
-
-const dayName = (meta, d, long) => {
-  const date = meta[`d${d}`];
-  if (!date) return d === '1' ? 'First day' : 'Second day';
-  return fmt(date, long ? { weekday: 'long', day: 'numeric', month: 'long' } : { weekday: 'short', day: 'numeric' });
-};
+const dayLabel = (meta, day) => fmt(addDays(meta.d1, day - 1), { weekday: 'short', day: 'numeric' });
 
 // Apply edits, and offer to take them back.
 function change(patches, message) {
@@ -109,141 +79,149 @@ function change(patches, message) {
     return [id, Object.fromEntries(Object.keys(patch).map((k) => [k, old[k] ?? (k === 'deleted' ? false : FIELDS[k] ?? '')]))];
   });
   trip.edit(patches);
-  if (message) toast(message, () => trip.edit(undo));
+  toast(message, () => trip.edit(undo));
 }
+const create = (values) => trip.edit([[crypto.randomUUID(), { ...FIELDS, ...values, created: Date.now() }]]);
 
 function toast(message, undo) {
   clearTimeout(toastTimer);
   const box = $('toast');
   box.replaceChildren(message, undo ? h('button', { type: 'button', onclick: () => { box.hidden = true; undo(); } }, 'Undo') : '');
   box.hidden = false;
-  toastTimer = setTimeout(() => { box.hidden = true; }, 7000);
+  toastTimer = setTimeout(() => { box.hidden = true; }, 6000);
 }
 
 /* ---- Drawing ---- */
 
-const mapUrl = (place) => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(place)}`;
-function safeLink(s) {
-  try { const u = new URL(s); return /^https?:$/.test(u.protocol) ? u : null; } catch { return null; }
-}
-const out = (href, text) => h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, text);
-
-function stop(it, { meta, clash, fresh, minutes }) {
-  const timed = it.day && it.start;
-  const over = it.status !== 'planned';
-  const link = safeLink(it.link);
-  const details = [KINDS[it.kind]?.[0], it.place, it.fixed && timed && 'Booked', it.status === 'skipped' && 'Skipped']
-    .filter(Boolean).join(', ');
-  const toggle = h('button', {
-    class: 'tick', type: 'button', 'data-key': `tick-${it.id}`,
-    'aria-label': over ? `Mark ${it.title} as planned` : `Mark ${it.title} as done`,
-    title: over ? 'Mark as planned' : 'Mark as done',
-    onclick: () => change([[it.id, { status: over ? 'planned' : 'done' }]], over ? 'Back on the plan' : 'Done'),
-  }, icon(it.status === 'done' ? CHECK : (KINDS[it.kind] || KINDS.other)[1]));
-
-  return h('article', {
-    class: `stop${timed ? '' : ' loose'}${over ? ' over' : ''}${fresh ? ' fresh' : ''}`,
-    '--h': timed ? `${Math.min(11, 4.5 + it.mins / 45)}rem` : null,
-    '--from': timed ? skyAt(minutes) : null,
-    '--to': timed ? skyAt(minutes + it.mins) : null,
-    '--mark': timed ? markAt(minutes) : null,
+function eventBox(it, { lane = 0, of = 1, ghost = false, fresh = false } = {}) {
+  const from = toMin(it.start);
+  const mins = Math.min(it.mins, DAY_END - from);
+  const times = `${it.start} to ${toTime(from + mins)}`;
+  const short = mins < 50;
+  const roomy = mins >= 75;
+  return h(ghost ? 'div' : 'button', {
+    type: ghost ? null : 'button',
+    class: `event${short ? ' short' : ''}${it.status !== 'planned' ? ' over' : ''}${ghost ? ' ghost' : ''}${fresh ? ' fresh' : ''}`,
+    'data-kind': it.kind, 'data-id': it.id, 'data-key': it.id,
+    'aria-label': [it.title, KINDS[it.kind][0], times, it.place, it.fixed && 'booked', it.status !== 'planned' && it.status].filter(Boolean).join(', '),
+    '--at': (from - DAY_START) / DAY_LENGTH, '--for': mins / DAY_LENGTH, '--lane': lane / of, '--share': 1 / of,
   },
-  timed && h('div', { class: 'time' }, it.start, h('small', {}, toTime(minutes + it.mins))),
-  h('div', { class: 'sky' }, toggle),
-  h('div', { class: 'body' },
-    h('button', { class: 'name', type: 'button', 'data-key': `name-${it.id}`, onclick: () => editItem(it) }, it.title),
-    h('p', { class: 'meta' }, details),
-    clash && h('p', { class: 'clash' }, clash),
-    it.note && h('p', { class: 'note' }, it.note),
-    h('div', { class: 'links' },
-      it.place && out(mapUrl(it.place), 'Map'),
-      link && out(link.href, link.hostname.replace(/^www\./, '')),
-      !it.day && ['1', '2'].map((d) => h('button', {
-        type: 'button', 'data-key': `move${d}-${it.id}`,
-        onclick: () => change([[it.id, { day: d }]], `Moved to ${dayName(meta, d)}`),
-      }, `Add to ${dayName(meta, d)}`)))));
+  h('span', { class: 'name' }, !short && kindIcon(it), short ? `${it.title}, ${it.start}` : it.title),
+  !short && h('span', { class: roomy ? null : 'line' }, [times, it.fixed && 'booked', !roomy && it.place].filter(Boolean).join(', ')),
+  roomy && it.place && h('span', {}, it.place),
+  !ghost && !it.fixed && h('i', { class: 'grip' }));
 }
 
-function dayColumn(day, { meta, items }, fresh) {
-  const mine = items.filter((it) => it.day === day);
-  const timed = mine.filter((it) => it.start);
-  const loose = mine.filter((it) => !it.start);
-  const rows = [];
-  let end = null;
-  let last = null;
-  for (const it of timed) {
-    const minutes = toMin(it.start);
-    const counts = it.status !== 'skipped';
-    let clash = '';
-    if (counts && end !== null) {
-      const free = minutes - end;
-      if (free >= 15) {
-        const from = end;
-        rows.push(h('div', { class: 'stop gap', '--h': `${Math.min(6, 2.75 + free / 90)}rem`, '--from': skyAt(from), '--to': skyAt(minutes) },
-          h('span'), h('div', { class: 'sky' }),
-          h('button', {
-            type: 'button', 'data-key': `gap-${day}-${from}`,
-            onclick: () => editItem({ day, start: toTime(from), mins: Math.min(60, free) }),
-          }, `${span(free)} free`)));
-      } else if (free < 0 && it.status === 'planned') clash = `Starts ${span(-free)} before ${last} ends`;
-    }
-    rows.push(stop(it, { meta, clash, minutes, fresh: fresh.has(it.id) }));
-    if (counts && (end === null || minutes + it.mins > end)) { end = minutes + it.mins; last = it.title; }
+function draw(fresh = new Set()) {
+  drawSync();
+  if (dragging?.active()) return; // redrawn when the drag ends
+  const { meta, items } = read();
+  const today = clock(meta);
+
+  // Fix the guessed dates in the shared plan once we know nobody has set any.
+  if (trip.status === 'synced' && !seenDates) {
+    seenDates = true;
+    if (!trip.items().get('trip')?.d1) { trip.edit([['trip', { d1: meta.d1 }]]); return; }
   }
-  return [
-    !mine.length && h('p', { class: 'hint' }, 'Nothing here yet. Add a plan, or pull one over from Ideas.'),
-    rows.length > 0 && h('div', {}, rows),
-    loose.length > 0 && h('h3', {}, 'Any time'),
-    loose.map((it) => stop(it, { meta, fresh: fresh.has(it.id) })),
-  ];
-}
+  if (![...DAYS, 'all', 'ideas'].includes(view)) view = today.day || '1';
+  const signature = JSON.stringify([meta, items, view, today]);
+  if (signature === drawn) return;
+  const first = !drawn;
+  drawn = signature;
+  const focused = document.activeElement?.dataset?.key;
 
-function ideasColumn({ meta, items }, fresh) {
+  $('app').dataset.view = view;
+  document.title = $('title').textContent = meta.title;
+  const last = addDays(meta.d1, DAYS.length - 1);
+  $('dates').textContent = `${fmt(meta.d1, { day: 'numeric', month: 'long' })} to ${fmt(last, { day: 'numeric', month: 'long' })}`;
+
+  const date = (day, opts) => fmt(addDays(meta.d1, day - 1), opts);
   const ideas = items.filter((it) => !it.day);
-  if (!ideas.length) return [h('p', { class: 'hint' }, 'Places you might go, without a day yet. Both of you can add to this list.')];
-  return Object.entries(KINDS).flatMap(([kind, [label]]) => {
-    const some = ideas.filter((it) => it.kind === kind);
-    return some.length ? [h('h3', {}, label), ...some.map((it) => stop(it, { meta, fresh: fresh.has(it.id) }))] : [];
-  });
+  $('tabs').replaceChildren(...[
+    ...DAYS.map((d) => [d, date(d, { weekday: 'short' }), date(d, { day: 'numeric' })]),
+    ['all', 'All', String(DAYS.length)], ['ideas', 'Ideas', String(ideas.length)],
+  ].map(([id, small, big]) => h('button', {
+    type: 'button', 'data-key': `tab-${id}`, 'aria-pressed': String(view === id), class: today.day === id ? 'today' : null,
+    onclick: () => show(id),
+  }, small, h('b', {}, big))));
+
+  $('heads').replaceChildren(...DAYS.map((d) => h('div', { class: `head${today.day === d ? ' today' : ''}`, 'data-day': d },
+    date(d, { weekday: 'short' }), h('b', {}, date(d, { day: 'numeric' })))));
+
+  const pill = (it) => h('button', { class: `pill${it.status !== 'planned' ? ' over' : ''}`, type: 'button', 'data-kind': it.kind, 'data-id': it.id, 'data-key': it.id }, kindIcon(it), h('span', { class: 'name' }, it.title));
+  const loose = items.filter((it) => it.day && !it.start);
+  $('anytime').hidden = !loose.some((it) => view === 'all' || view === it.day || wide.matches);
+  $('anytime').replaceChildren(...DAYS.map((d) => h('div', { class: 'loose', 'data-day': d }, loose.filter((it) => it.day === d).map(pill))));
+
+  $('cols').replaceChildren(...DAYS.map((d) => {
+    const mine = items.filter((it) => it.day === d && it.start);
+    return h('div', { class: 'col', 'data-day': d },
+      lanes(mine).map(({ item, lane, of }) => eventBox(item, { lane, of, fresh: fresh.has(item.id) })),
+      today.day === d && h('div', { class: 'nowline', '--at': (today.min - DAY_START) / DAY_LENGTH }));
+  }));
+
+  $('idea-list').replaceChildren(...(ideas.length ? ideas.map((it) => h('button', {
+    class: `idea${fresh.has(it.id) ? ' fresh' : ''}`, type: 'button', 'data-kind': it.kind, 'data-id': it.id, 'data-key': it.id,
+  }, kindIcon(it), h('span', {}, it.title, it.place && h('small', {}, it.place))))
+    : [h('p', { class: 'hint' }, wide.matches ? 'Collect places here, then drag them onto a day.' : 'Collect places here, then tap one to give it a day and time.')]));
+
+  drawNow(items, today);
+  if (focused) document.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+  if (first) scrollToStart(today);
 }
 
-function drawNow({ meta, items }) {
-  const { min, day } = clock(meta);
+function scrollToStart({ day, min }) {
+  const at = day ? min - 90 : 8 * 60;
+  $('scroller').scrollTop = ((at - DAY_START) / DAY_LENGTH) * $('grid').offsetHeight;
+}
+
+function show(id) {
+  const fromIdeas = view === 'ideas';
+  view = id;
+  sessionStorage.setItem('trip-view', id);
+  draw();
+  if (fromIdeas && id !== 'ideas' && !$('scroller').scrollTop) scrollToStart(clock(read().meta));
+}
+
+function drawSync() {
+  const n = trip.outbox.size;
+  const waiting = n === 1 ? '1 change waiting' : `${n} changes waiting`;
+  const text = trip.status === 'offline' ? (n ? `Offline, ${waiting}` : 'Offline')
+    : trip.status === 'error' ? (n ? `Can't save, ${waiting}` : "Can't reach the plan")
+      : n ? 'Saving' : trip.status === 'synced' ? 'Saved' : 'Loading';
+  const el = $('sync');
+  if (el.textContent !== text) el.textContent = text;
+  el.classList.toggle('warn', trip.status === 'offline' || trip.status === 'error');
+}
+
+/* ---- On the day ---- */
+
+function todaysPlan(items, { min, day }) {
+  const plan = items.filter((it) => day && it.day === day && it.start && it.status === 'planned');
+  const later = plan.filter((it) => toMin(it.start) > min);
+  return { current: plan.filter((it) => toMin(it.start) <= min).pop(), later, next: later[0] };
+}
+
+function drawNow(items, today) {
+  const { current, next } = todaysPlan(items, today);
   const box = $('now');
-  const plan = day ? items.filter((it) => it.day === day && it.start && it.status === 'planned') : [];
-  const current = plan.filter((it) => toMin(it.start) <= min).pop();
-  const next = plan.find((it) => toMin(it.start) > min);
   box.hidden = !current && !next;
   if (box.hidden) return;
-
-  const kids = [];
-  if (current) {
-    const end = toMin(current.start) + current.mins;
-    kids.push(h('h2', {}, current.title),
-      h('p', {}, end >= min ? `Until ${toTime(end)}, ${span(end - min)} left` : `Planned to end ${span(min - end)} ago`));
-  }
-  if (next) {
-    const wait = span(toMin(next.start) - min);
-    if (current) kids.push(h('p', { class: 'next' }, `Next: ${next.title} at ${next.start}, in ${wait}`));
-    else kids.push(h('h2', {}, next.title), h('p', {}, `Starts at ${next.start}, in ${wait}`));
-  }
-  const setStatus = (status, message) => () => change([[current.id, { status }]], message);
-  const place = next?.place ? next : current?.place ? current : null;
-  kids.push(h('div', { class: 'row' },
-    current && h('button', { class: 'main', type: 'button', 'data-key': 'now-done', onclick: setStatus('done', 'Done') }, 'Done'),
-    current && h('button', { type: 'button', 'data-key': 'now-skip', onclick: setStatus('skipped', 'Skipped') }, 'Skip'),
-    h('button', { type: 'button', 'data-key': 'now-late', onclick: () => runLate(15) }, '15 min late'),
-    place && out(mapUrl(place.place), place === next ? 'Map to next' : 'Map')));
-  box.replaceChildren(...kids);
+  const end = current && toMin(current.start) + current.mins;
+  // Times come first so a long name can't push them out of view.
+  const upcoming = next && `Next ${next.start}: ${next.title}, in ${span(toMin(next.start) - today.min)}`;
+  box.replaceChildren(
+    h('div', {},
+      h('p', {}, current ? `${end >= today.min ? 'Until' : 'Ended'} ${toTime(end)}: ${current.title}` : upcoming),
+      current && next && h('p', {}, upcoming)),
+    current && h('button', { type: 'button', 'data-key': 'now-done', onclick: () => change([[current.id, { status: 'done' }]], 'Marked as done') }, 'Done') || '',
+    h('button', { type: 'button', 'data-key': 'now-late', title: 'Push the rest of today back 15 minutes', onclick: () => runLate(15) }, '15 min late'));
 }
 
 // Stretch what's happening now and push the rest of today back, except bookings.
 function runLate(by) {
   const { meta, items } = read();
-  const { min, day } = clock(meta);
-  const plan = items.filter((it) => it.day === day && it.start && it.status === 'planned');
-  const current = plan.filter((it) => toMin(it.start) <= min).pop();
-  const later = plan.filter((it) => toMin(it.start) > min);
+  const { current, later } = todaysPlan(items, clock(meta));
   const move = later.filter((it) => !it.fixed && toMin(it.start) + by < DAY_END);
   const patches = move.map((it) => [it.id, { start: toTime(toMin(it.start) + by) }]);
   if (current) patches.push([current.id, { mins: current.mins + by }]);
@@ -252,110 +230,145 @@ function runLate(by) {
   change(patches, `Pushed back ${by} min${kept ? `, ${kept} booked kept` : ''}`);
 }
 
-function drawSync() {
-  const n = trip.outbox.size;
-  const el = $('sync');
-  const waiting = n === 1 ? '1 change waiting' : `${n} changes waiting`;
-  const text = trip.status === 'offline' ? (n ? `Offline, ${waiting}` : 'Offline')
-    : trip.status === 'error' ? (n ? `Can't save, ${waiting}` : "Can't reach the plan")
-      : n ? 'Saving' : trip.status === 'synced' ? 'Up to date' : 'Loading';
-  if (el.textContent !== text) el.textContent = text;
-  el.classList.toggle('warn', trip.status === 'offline' || trip.status === 'error');
-}
-
-function draw(fresh = new Set()) {
-  drawSync();
-  const data = read();
-  const { meta } = data;
-  const today = clock(meta);
-  if (!['1', '2', 'ideas'].includes(view)) view = today.day || '1';
-  const signature = JSON.stringify([data, view, today]);
-  if (signature === drawn) return;
-  drawn = signature;
-
-  const focused = document.activeElement?.dataset?.key;
-  document.title = meta.title;
-  $('title').textContent = meta.title;
-  $('dates').textContent = meta.d1
-    ? `${fmt(meta.d1, { weekday: 'short', day: 'numeric', month: 'short' })} and ${fmt(meta.d2, { weekday: 'short', day: 'numeric', month: 'short' })}`
-    : 'Set the dates';
-
-  const ideas = data.items.filter((it) => !it.day).length;
-  const tabs = [['1', dayName(meta, '1')], ['2', dayName(meta, '2')], ['ideas', ideas ? `Ideas (${ideas})` : 'Ideas']];
-  $('tabs').replaceChildren(...tabs.map(([id, label]) => h('button', {
-    type: 'button', 'data-key': `tab-${id}`, 'aria-pressed': String(view === id),
-    onclick: () => { view = id; sessionStorage.setItem('view', id); draw(); },
-  }, label)));
-
-  const column = (id, title, kids) =>
-    h('section', { class: `column${view === id ? ' open' : ''}`, 'aria-label': title }, h('h2', {}, title), ...kids);
-  $('board').replaceChildren(
-    column('1', dayName(meta, '1', true), dayColumn('1', data, fresh)),
-    column('2', dayName(meta, '2', true), dayColumn('2', data, fresh)),
-    column('ideas', 'Ideas', ideasColumn(data, fresh)));
-  drawNow(data);
-  if (focused) document.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
-}
-
-/* ---- Forms ---- */
+/* ---- Editor ---- */
 
 let editing;
+let length = 60;
 
-function chips(box, name, options, selected) {
-  box.replaceChildren(...options.map(([value, label]) =>
-    h('label', {}, h('input', { type: 'radio', name, value, checked: value === selected }), h('span', {}, label))));
+function radios(box, name, options, selected) {
+  box.replaceChildren(...options.map(([value, label, mark]) =>
+    h('label', { 'data-kind': name === 'kind' ? value : null },
+      h('input', { type: 'radio', name, value, checked: value === selected }), h('span', {}, mark && icon(mark), label))));
 }
 
 function editItem(item = {}) {
   const { meta } = read();
   editing = { ...FIELDS, ...item };
-  const f = $('item-form');
-  chips($('kinds'), 'kind', Object.entries(KINDS).map(([k, [label]]) => [k, label]), editing.kind);
-  chips($('days'), 'day', [['1', dayName(meta, '1')], ['2', dayName(meta, '2')], ['', 'Just an idea']], editing.day);
-  $('item-heading').textContent = editing.id ? 'Edit plan' : 'Add a plan';
-  $('delete').hidden = $('status-field').hidden = !editing.id;
-  // "Running late" can produce lengths that aren't in the list.
-  f.elements.mins.querySelector('[data-extra]')?.remove();
-  if (![...f.elements.mins.options].some((o) => Number(o.value) === editing.mins)) {
-    f.elements.mins.append(h('option', { value: editing.mins, 'data-extra': true }, span(editing.mins)));
-  }
-  for (const k of Object.keys(FIELDS)) {
-    if (k === 'kind' || k === 'day') continue; // set by chips()
-    if (k === 'fixed') f.elements.fixed.checked = editing.fixed;
-    else f.elements[k].value = editing[k];
-  }
-  showTimes();
+  const f = $('item-form').elements;
+  radios($('kinds'), 'kind', Object.entries(KINDS).map(([k, [label, mark]]) => [k, label, mark]), editing.kind);
+  radios($('days'), 'day', [...DAYS.map((d) => [d, dayLabel(meta, d)]), ['', 'Idea']], editing.day);
+  radios($('statuses'), 'status', [['planned', 'Planned'], ['done', 'Done'], ['skipped', 'Skipped']], editing.status);
+  for (const k of ['title', 'start', 'place', 'link', 'note']) f[k].value = editing[k];
+  f.fixed.checked = editing.fixed;
+  length = editing.mins;
+  f.end.value = editing.start ? toTime(toMin(editing.start) + length) : '';
+  $('delete').hidden = !editing.id;
+  $('status-field').hidden = !editing.id || !editing.day;
+  $('time-error').textContent = '';
+  refreshForm();
   $('item-dialog').showModal();
-  if (!editing.id) f.elements.title.focus();
+  $('item-dialog').scrollTop = 0;
+  if (!editing.id) f.title.focus();
+  else $('item-dialog').querySelector('[type=submit]').focus({ preventScroll: true });
 }
 
-function showTimes() {
-  const f = $('item-form');
-  const hasDay = Boolean(f.elements.day.value);
-  $('times').hidden = !hasDay;
-  f.elements.fixed.parentElement.hidden = !hasDay || !f.elements.start.value;
+function safeLink(s) {
+  try { const u = new URL(s); return /^https?:$/.test(u.protocol) ? u.href : ''; } catch { return ''; }
 }
 
-function setUpForms() {
-  $('add').onclick = () => editItem({ day: view === 'ideas' ? '' : view });
-  $('item-form').addEventListener('input', showTimes);
-  $('item-form').addEventListener('submit', (ev) => {
-    const f = ev.target.elements;
-    const title = f.title.value.trim();
-    if (!title) { ev.preventDefault(); f.title.value = ''; f.title.reportValidity(); return; }
-    const values = {
-      title, kind: f.kind.value, day: f.day.value, start: f.start.value, mins: Number(f.mins.value),
-      fixed: f.fixed.checked && Boolean(f.start.value), place: f.place.value.trim(), link: f.link.value.trim(),
-      note: f.note.value.trim(), status: f.status.value,
-    };
-    if (!editing.id) {
-      trip.edit([[crypto.randomUUID(), { ...values, created: Date.now() }]]);
+function refreshForm(ev) {
+  const f = $('item-form').elements;
+  if (ev?.target === f.start && f.start.value) f.end.value = toTime(toMin(f.start.value) + length); // keep the length
+  if (ev?.target === f.end && f.start.value && f.end.value) length = Math.max(15, toMin(f.end.value) - toMin(f.start.value));
+  if (ev) $('time-error').textContent = '';
+  $('times').hidden = !f.day.value;
+  f.fixed.closest('label').hidden = !f.day.value || !f.start.value;
+  const place = f.place.value.trim();
+  $('open-map').hidden = !place;
+  $('open-map').href = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(place)}`;
+  const link = safeLink(f.link.value.trim());
+  $('open-link').hidden = !link;
+  $('open-link').href = link;
+}
+
+function saveItem(ev) {
+  const f = ev.target.elements;
+  const start = f.day.value ? f.start.value : '';
+  let mins = editing.mins;
+  if (start && f.end.value) {
+    // An end of 05:00 is the very end of the day, not its start.
+    const end = f.end.value === toTime(DAY_START) ? DAY_END : toMin(f.end.value);
+    mins = end - toMin(start);
+    if (mins < 5) {
+      ev.preventDefault();
+      $('time-error').textContent = 'The end has to be after the start.';
+      f.end.focus();
       return;
     }
-    // Send only what was changed here, so the other person's edits to the rest survive.
-    const patch = Object.fromEntries(Object.entries(values).filter(([k, v]) => v !== editing[k]));
-    if (Object.keys(patch).length) change([[editing.id, patch]], 'Saved');
+  }
+  const link = f.link.value.trim();
+  const values = {
+    title: f.title.value.trim() || KINDS[f.kind.value][0], kind: f.kind.value, day: f.day.value, start, mins,
+    fixed: Boolean(start) && f.fixed.checked, place: f.place.value.trim(),
+    link: link && !/^[a-z]+:/i.test(link) ? `https://${link}` : link,
+    note: f.note.value.trim(), status: f.day.value ? f.status.value : 'planned',
+  };
+  if (!editing.id) { create(values); return; }
+  // Send only what was changed here, so the other person's edits to the rest survive.
+  const patch = Object.fromEntries(Object.entries(values).filter(([k, v]) => v !== editing[k]));
+  if (Object.keys(patch).length) change([[editing.id, patch]], 'Saved');
+}
+
+/* ---- Wiring ---- */
+
+const wide = matchMedia('(min-width: 56rem)');
+
+function place(id, { day, start, mins }) {
+  const { meta } = read();
+  change([[id, { day, start: toTime(start), mins }]], `${dayLabel(meta, day)}, ${toTime(start)} to ${toTime(start + mins)}`);
+}
+
+function setUp() {
+  $('hours').replaceChildren(...Array.from({ length: 23 }, (_, i) =>
+    h('span', { '--at': 0, 'data-hour': i + 1 }, toTime(DAY_START + (i + 1) * 60))));
+  for (const s of $('hours').children) s.style.top = `${(s.dataset.hour / 24) * 100}%`;
+
+  dragging = setUpDragging({
+    root: $('app'), cols: $('cols'), scroller: $('scroller'), eventBox, itemById, toast,
+    onCreate: (slot, done) => { editItem({ day: slot.day, start: toTime(slot.start), mins: slot.mins }); $('item-dialog').addEventListener('close', done, { once: true }); },
+    onPlace: place,
+    onEnd: () => { drawn = ''; draw(); },
+    onSwipe: (step) => {
+      const next = DAYS[DAYS.indexOf(view) + step];
+      if (!wide.matches && DAYS.includes(view) && next) show(next);
+    },
   });
+
+  $('app').addEventListener('click', (ev) => {
+    const el = ev.target.closest('[data-id]');
+    if (el && !dragging.justEnded()) { const it = itemById(el.dataset.id); if (it) editItem(it); }
+  });
+
+  // Keyboard version of dragging: Alt with arrows moves, adding Shift changes the length.
+  $('cols').addEventListener('keydown', (ev) => {
+    const el = ev.target.closest('.event');
+    const step = { ArrowUp: [0, -15], ArrowDown: [0, 15], ArrowLeft: [-1, 0], ArrowRight: [1, 0] }[ev.key];
+    if (!el || !ev.altKey || !step) return;
+    ev.preventDefault();
+    const it = itemById(el.dataset.id);
+    if (it.fixed) { toast('This is booked. Open it to change the time.'); return; }
+    const start = toMin(it.start) + (ev.shiftKey ? 0 : step[1]);
+    const mins = it.mins + (ev.shiftKey ? step[1] : 0);
+    const day = String(Number(it.day) + (ev.shiftKey ? 0 : step[0]));
+    if (DAYS.includes(day) && start >= DAY_START && mins >= 15 && start + mins <= DAY_END) place(it.id, { day, start, mins });
+  });
+
+  $('add').onclick = () => {
+    const { meta } = read();
+    const today = clock(meta);
+    const day = DAYS.includes(view) && !wide.matches ? view : today.day || '1';
+    if (view === 'ideas' && !wide.matches) { editItem(); return; }
+    const start = day === today.day ? Math.min(Math.ceil(today.min / 30) * 30, DAY_END - 60) : 10 * 60;
+    editItem({ day, start: toTime(start) });
+  };
+  $('idea-form').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const input = ev.target.elements.title;
+    if (input.value.trim()) create({ title: input.value.trim(), kind: 'sight' });
+    input.value = '';
+  });
+  $('item-form').addEventListener('input', refreshForm);
+  $('item-form').addEventListener('submit', saveItem);
   $('delete').onclick = () => {
     $('item-dialog').close();
     change([[editing.id, { deleted: true }]], `Deleted ${editing.title}`);
@@ -364,22 +377,23 @@ function setUpForms() {
   const tf = $('trip-form');
   $('edit-trip').onclick = () => {
     const { meta } = read();
-    for (const k of ['title', 'd1', 'd2']) tf.elements[k].value = meta[k];
-    tf.elements.d2.min = meta.d1;
+    tf.elements.title.value = meta.title;
+    tf.elements.d1.value = meta.d1;
     $('trip-dialog').showModal();
   };
-  tf.elements.d1.onchange = () => {
-    const { d1, d2 } = tf.elements;
-    if (!d1.value) return;
-    d2.min = dayAfter(d1.value);
-    if (!d2.value || d2.value <= d1.value) d2.value = dayAfter(d1.value);
-  };
   tf.addEventListener('submit', () => {
-    const { title, d1, d2 } = tf.elements;
-    trip.edit([['trip', { title: title.value.trim() || 'Two days', d1: d1.value, d2: d2.value }]]);
+    trip.edit([['trip', { title: tf.elements.title.value.trim() || 'Our trip', d1: tf.elements.d1.value }]]);
   });
 
   for (const b of document.querySelectorAll('[data-close]')) b.onclick = () => b.closest('dialog').close();
+  for (const d of document.querySelectorAll('dialog')) {
+    // Clicking outside closes, unless that would throw away something typed.
+    let touched = false;
+    d.addEventListener('input', () => { touched = true; });
+    d.addEventListener('close', () => { touched = false; });
+    d.addEventListener('click', (ev) => { if (ev.target === d && !touched) d.close(); });
+  }
+  wide.addEventListener('change', () => { drawn = ''; draw(); });
   $('lock').onclick = async () => {
     if (trip.outbox.size && !confirm("Some changes haven't been saved to the shared plan yet. Lock and lose them?")) return;
     await trip.stop();
@@ -393,7 +407,7 @@ function openTrip(saved) {
   trip = new Trip(saved, draw);
   $('gate').hidden = true;
   $('app').hidden = false;
-  setUpForms();
+  setUp();
   draw();
   trip.save();
   trip.start();
@@ -429,7 +443,7 @@ function showGate() {
         : "Can't reach the plan. Check your connection and try again.";
     }
     button.disabled = false;
-    button.textContent = 'Open the plan';
+    button.textContent = 'Open';
   });
 }
 
